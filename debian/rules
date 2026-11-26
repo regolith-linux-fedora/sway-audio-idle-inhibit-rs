@@ -1,27 +1,53 @@
 #!/usr/bin/make -f
 
-# Cargo.lock pins every dependency. For an offline build, vendor the
-# crates first (see README.md).
+# Build offline against the Rust crates Debian packages under
+# /usr/share/cargo/registry (the librust-*-dev Build-Depends), through
+# Debian's cargo wrapper (shipped by the cargo package). The wrapper
+# builds for the host architecture (cargo --target $(DEB_HOST_RUST_TYPE)
+# with the host's cross linker), so the package also cross-builds with
+# dpkg-buildpackage -a <arch>. It keeps full debug information for the
+# automatic -dbgsym package and maps the build directory to a fixed path,
+# so the binaries do not depend on where the package was built.
+# Cargo.lock pins crates.io releases, not the ones Debian ships, so the
+# build sets it aside and resolves against the packaged crates; clean puts
+# it back.
+include /usr/share/dpkg/architecture.mk
+include /usr/share/dpkg/buildflags.mk
+include /usr/share/rustc/architecture.mk
+export CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
+export DEB_HOST_RUST_TYPE DEB_HOST_GNU_TYPE
+
+CARGO := /usr/share/cargo/bin/cargo
+CRATE_VERSION := $(shell sed -n 's/^version = "\(.*\)"$$/\1/p;T;q' Cargo.toml)
+export DEB_CARGO_CRATE = sway-audio-idle-inhibit_$(CRATE_VERSION)
+export CARGO_HOME = $(CURDIR)/debian/cargo_home
 export CARGO_TARGET_DIR = $(CURDIR)/target
+export CARGO_NET_OFFLINE = true
 
 %:
 	dh $@
 
 override_dh_auto_configure:
+	if [ -f Cargo.lock ] && [ ! -f debian/Cargo.lock.upstream ]; then \
+		mv Cargo.lock debian/Cargo.lock.upstream; \
+	fi
+	rm -f Cargo.lock
+	$(CARGO) prepare-debian debian/cargo_registry --link-from-system
 
 override_dh_auto_build:
-	cargo build --release --locked
+	$(CARGO) build --release
 
 override_dh_auto_test:
 ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
-	cargo test --release --locked
+	$(CARGO) test --release
 endif
 
 override_dh_auto_install:
-	install -D -m 0755 target/release/sway-audio-idle-inhibit \
+	install -D -m 0755 target/$(DEB_HOST_RUST_TYPE)/release/sway-audio-idle-inhibit \
 		debian/sway-audio-idle-inhibit/usr/bin/sway-audio-idle-inhibit
 	install -D -m 0644 sway-audio-idle-inhibit.service \
 		debian/sway-audio-idle-inhibit/usr/lib/systemd/user/sway-audio-idle-inhibit.service
 
 override_dh_auto_clean:
-	rm -rf target
+	rm -rf target $(CARGO_HOME) debian/cargo_registry
+	if [ -f debian/Cargo.lock.upstream ]; then mv debian/Cargo.lock.upstream Cargo.lock; fi

@@ -111,6 +111,9 @@ This repository keeps upstream's history up to `4521b18`, followed by:
    (ports #11)`: upstream's commit, unchanged.
 3. `Publish as sway-audio-idle-inhibit-rs`: this README and the package
    version `2.0.4+rs1`.
+4. `fix: build with Rust 1.85 and the crates Debian 13 packages`: the
+   minimum Rust version drops from 1.89 to 1.85, and the Debian package
+   builds offline from the archive's `librust-*-dev` crates.
 
 The Debian version is upstream's latest Debian version (2.0.4) plus
 `+rs1`. It sorts above upstream's 2.0.4 and below any later upstream
@@ -161,7 +164,8 @@ section to `~/.config/waybar/config` (the icons below use FontAwesome):
 
 ## Building
 
-Needs Rust 1.89 or newer, `pkg-config` and `libpulse-dev`.
+Needs Rust 1.85 or newer (the `rustc` of Debian 13 "trixie"),
+`pkg-config` and `libpulse-dev`.
 
 ```sh
 cargo build --release --locked
@@ -169,7 +173,11 @@ cargo test --locked
 cargo fmt --check
 ```
 
-The binary is `target/release/sway-audio-idle-inhibit`. To build without
+The binary is `target/release/sway-audio-idle-inhibit`. `Cargo.lock` is
+resolved for Rust 1.85: the manifest asks for `resolver = "3"`, so
+`cargo update` only picks dependency releases that still support the
+declared `rust-version`. The dependency requirements are kept low enough
+for the crates that Debian 13 and Ubuntu 26.04 package. To build without
 network access, vendor the crates first:
 
 ```sh
@@ -180,15 +188,50 @@ cargo build --release --locked --offline
 
 ### Debian package
 
+The package builds from the distribution archive alone, for example on
+Debian 13 (trixie): the toolchain is the distribution's `cargo` and
+`rustc`, and the crates are the ones Debian packages as `librust-*-dev`
+under `/usr/share/cargo/registry`. Nothing is downloaded and no crates
+are vendored. Install the build dependencies from `debian/control` and
+build:
+
 ```sh
-sudo apt-get install debhelper cargo rustc libpulse-dev pkgconf
+sudo apt-get build-dep ./
+# or, by name:
+# sudo apt-get install debhelper cargo rustc libstd-rust-dev python3 \
+#   libpulse-dev pkgconf librust-async-io-dev \
+#   librust-libpulse-binding-dev librust-signal-hook-dev librust-zbus-dev
 dpkg-buildpackage -b -us -uc
 ```
 
-`debian/rules` builds with `cargo build --release --locked`, runs the
-tests, and installs `/usr/bin/sway-audio-idle-inhibit` and
-`/usr/lib/systemd/user/sway-audio-idle-inhibit.service`. Vendor the
-crates as above to build without network access.
+`debian/rules` builds through Debian's cargo wrapper
+(`/usr/share/cargo/bin/cargo`, part of the `cargo` package):
+`cargo prepare-debian` links `/usr/share/cargo/registry` into
+`debian/cargo_registry` and writes `debian/cargo_home/config.toml`, so
+cargo builds offline against the packaged crates, with full debug
+information (split into the automatic `sway-audio-idle-inhibit-dbgsym`
+package) and with the build directory mapped to a fixed path, so the
+binary does not record where it was built. `Cargo.lock` pins crates.io
+releases that the archive need not have, so the build sets it aside (in
+`debian/Cargo.lock.upstream`) and resolves against the packaged crates;
+`debian/rules clean` puts it back. It runs the unit tests unless
+`DEB_BUILD_OPTIONS` contains `nocheck`, and installs
+`/usr/bin/sway-audio-idle-inhibit` and
+`/usr/lib/systemd/user/sway-audio-idle-inhibit.service`.
+
+The wrapper builds for dpkg's host architecture, so the package also
+cross-builds. For arm64 on an amd64 system, with arm64 added as a
+foreign architecture (`dpkg --add-architecture arm64`) and the arm64
+build dependencies installed (`sudo apt-get build-dep -a arm64 ./`):
+
+```sh
+DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -a arm64 -Pcross,nocheck -B -us -uc
+```
+
+This works on Debian 13. On Ubuntu 26.04 the arm64 build dependencies
+cannot be installed on amd64: the archive's `librust-async-executor-dev`
+(needed by `librust-zbus-dev`) is `Architecture: all` without
+`Multi-Arch: foreign`.
 
 ## License
 
